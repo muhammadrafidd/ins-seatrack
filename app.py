@@ -75,23 +75,51 @@ def write_json(file: Path, data: Any) -> None:
 
 
 def read_json(file: Path) -> dict[str, Any]:
-    with file.open(encoding="utf-8") as handle:
-        return json.load(handle)
+    """Load runtime JSON safely.
+
+    Railway volumes can contain an older runtime file from a previous deploy.
+    An empty or malformed optional runtime file must not make the login page
+    unusable; ``ensure_data`` below will restore its required structure.
+    """
+    try:
+        with file.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
+DEFAULT_USERS = [
+    {"id": 1, "name": "Admin Operasional", "email": "admin@freight.id", "password": "admin123", "role": "admin"},
+    {"id": 2, "name": "Varin Ferninda", "email": "varin@freight.id", "password": "sales123", "role": "operasional"},
+    {"id": 3, "name": "Budi Manager", "email": "budi@freight.id", "password": "manager123", "role": "manager"},
+]
+
+
+def users_data() -> dict[str, Any]:
+    """Return a valid account collection, including required system roles."""
+    data = read_json(USERS_FILE)
+    users = data.get("users")
+    if not isinstance(users, list):
+        data = {"users": deepcopy(DEFAULT_USERS)}
+        write_json(USERS_FILE, data)
+        return data
+
+    changed = False
+    known_emails = {str(item.get("email", "")).lower() for item in users if isinstance(item, dict)}
+    for default_user in DEFAULT_USERS:
+        if default_user["email"].lower() not in known_emails:
+            users.append(deepcopy(default_user))
+            changed = True
+    if changed:
+        data["users"] = users
+        write_json(USERS_FILE, data)
+    return data
 
 
 def ensure_data() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if not USERS_FILE.exists():
-        write_json(USERS_FILE, {"users": [
-            {"id": 1, "name": "Admin Operasional", "email": "admin@freight.id", "password": "admin123", "role": "admin"},
-            {"id": 2, "name": "Varin Ferninda", "email": "varin@freight.id", "password": "sales123", "role": "operasional"},
-            {"id": 3, "name": "Budi Manager", "email": "budi@freight.id", "password": "manager123", "role": "manager"},
-        ]})
-    else:
-        users = read_json(USERS_FILE)
-        if not any(item.get("role") == "manager" for item in users.get("users", [])):
-            users.setdefault("users", []).append({"id": 3, "name": "Budi Manager", "email": "budi@freight.id", "password": "manager123", "role": "manager"})
-            write_json(USERS_FILE, users)
+    users_data()
     if not DASHBOARD_FILE.exists():
         write_json(DASHBOARD_FILE, {"delays": [], "shipmentUpdates": {}, "deletedShipmentIds": [], "shipmentProcesses": {}, "recommendationActions": {}, "auditLog": [], "ahp": {"consistencyRatio": AHP_TEMPLATE_RATIO, "weights": AHP_TEMPLATE_WEIGHTS, "source": "Hasil perhitungan AHP penelitian", "period": "Penelitian TA"}})
     else:
@@ -236,7 +264,7 @@ def current_user() -> dict[str, Any] | None:
     token = getattr(request, "session_token", "")
     session = SESSIONS.get(token) or read_json(SESSIONS_FILE).get("sessions", {}).get(token, {})
     user_id = session.get("userId")
-    return next((item for item in read_json(USERS_FILE).get("users", []) if item.get("id") == user_id), None)
+    return next((item for item in users_data().get("users", []) if item.get("id") == user_id), None)
 
 
 def normalized_role(user: dict[str, Any] | None) -> str:
@@ -277,13 +305,18 @@ def health():
 @app.post("/api/login")
 def login():
     payload = request.get_json(silent=True) or {}
-    user = next((item for item in read_json(USERS_FILE)["users"] if item["email"] == payload.get("email") and item["password"] == payload.get("password")), None)
+    email = str(payload.get("email", "")).strip().lower()
+    password = str(payload.get("password", ""))
+    user = next((item for item in users_data().get("users", [])
+                 if str(item.get("email", "")).lower() == email and item.get("password") == password), None)
     if not user:
         return jsonify(message="Email atau password salah"), 401
     token = secrets.token_urlsafe(32)
     session = {"userId": user["id"], "expiresAt": int(time.time() + SESSION_DURATION)}
     SESSIONS[token] = session
     sessions = read_json(SESSIONS_FILE).get("sessions", {})
+    if not isinstance(sessions, dict):
+        sessions = {}
     sessions[token] = session
     write_json(SESSIONS_FILE, {"sessions": sessions})
     return jsonify(token=token, user={key: user[key] for key in ("id", "name", "email", "role")})
@@ -305,7 +338,7 @@ def change_password():
     new_password = str(payload.get("newPassword", ""))
     if len(new_password) < 8:
         return jsonify(message="Password baru minimal 8 karakter"), 400
-    users = read_json(USERS_FILE)
+    users = users_data()
     user_id = (SESSIONS.get(request.session_token) or read_json(SESSIONS_FILE).get("sessions", {}).get(request.session_token, {})).get("userId")  # type: ignore[attr-defined]
     user = next((item for item in users["users"] if item["id"] == user_id), None)
     if not user or user["password"] != current_password:
