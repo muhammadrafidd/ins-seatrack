@@ -31,6 +31,7 @@ BUNDLED_SOURCE_FILE = ROOT / "data" / "source" / "inbound-outbound.xlsx"
 ROOT_SOURCE_FILE = ROOT / "inbound-outbound.xlsx"
 UPLOAD_DIR = DATA_DIR / "uploads"
 SESSION_DURATION = 8 * 60 * 60
+APP_VERSION = "1.0.1"
 SESSIONS: dict[str, dict[str, int]] = {}
 SESSIONS_FILE = DATA_DIR / "sessions.json"
 
@@ -116,8 +117,12 @@ def users_data() -> dict[str, Any]:
         write_json(USERS_FILE, data)
         return data
 
-    changed = False
-    known_emails = {str(item.get("email", "")).lower() for item in users if isinstance(item, dict)}
+    # Older deployments may leave an invalid value in the users list. Keep
+    # valid account objects only; one bad record must never block all logins.
+    valid_users = [item for item in users if isinstance(item, dict)]
+    changed = len(valid_users) != len(users)
+    users = valid_users
+    known_emails = {str(item.get("email", "")).lower() for item in users}
     for default_user in DEFAULT_USERS:
         if default_user["email"].lower() not in known_emails:
             users.append(deepcopy(default_user))
@@ -310,7 +315,7 @@ def protect_api():
 
 @app.get("/api/health")
 def health():
-    return jsonify(ok=True, message="Freight dashboard API is running")
+    return jsonify(ok=True, message="Freight dashboard API is running", version=APP_VERSION)
 
 
 @app.post("/api/login")
