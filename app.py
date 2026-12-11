@@ -71,7 +71,18 @@ def write_json(file: Path, data: Any) -> None:
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=file.parent, delete=False) as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
         temporary = Path(handle.name)
-    temporary.replace(file)
+    try:
+        # Preferred on a local disk: never expose a partially-written JSON.
+        temporary.replace(file)
+    except OSError:
+        # Some mounted cloud volumes reject an atomic replace of an existing
+        # file. Fall back to a normal write so login/session persistence keeps
+        # working on Railway volumes as well.
+        try:
+            with file.open("w", encoding="utf-8") as handle:
+                json.dump(data, handle, ensure_ascii=False, indent=2)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def read_json(file: Path) -> dict[str, Any]:
